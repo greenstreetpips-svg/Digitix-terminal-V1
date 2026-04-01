@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DigitX Pro | Live Terminal</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { background-color: #06080c; color: #94a3b8; font-family: sans-serif; }
+        .card { background: #0f172a; border: 1px solid #1e293b; border-radius: 8px; }
+        .mono { font-family: monospace; }
+        .hot { border-color: #ef4444; background: #450a0a !important; color: white; }
+        .cold { border-color: #3b82f6; background: #172554 !important; color: white; }
+        iframe { filter: invert(0.9) hue-rotate(180deg); }
+    </style>
+</head>
+<body class="p-4">
+    <nav class="flex justify-between items-center mb-6 p-4 card">
+        <h1 class="text-xl font-black text-white italic">DIGITX <span class="text-blue-500">PRO</span></h1>
+        <div id="balance" class="text-green-400 font-bold text-lg mono">$0.00</div>
+    </nav>
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 max-w-[1600px] mx-auto">
+        <div class="lg:col-span-3 space-y-4">
+            <div class="card p-4">
+                <label class="text-[10px] font-bold uppercase text-slate-500 block mb-2">Market</label>
+                <select id="mkt" onchange="changeMkt()" class="w-full bg-slate-900 border border-slate-700 p-2 rounded text-sm text-white">
+                    <option value="R_100">Volatility 100</option>
+                    <option value="R_50">Volatility 50</option>
+                    <option value="1HZ100V">Volatility 100 (1s)</option>
+                </select>
+            </div>
+            <div class="card p-4 space-y-4">
+                <input id="stake" type="number" value="0.35" step="0.1" class="w-full bg-slate-900 border border-slate-700 p-2 rounded text-white mono">
+                <button onclick="trade('DIGITDIFF')" class="w-full bg-blue-600 hover:bg-blue-500 py-3 rounded font-bold text-white">PURCHASE DIFF</button>
+                <button id="bot-btn" onclick="toggleBot()" class="w-full bg-slate-800 py-3 rounded font-bold text-white">START BOT</button>
+            </div>
+            <div id="log" class="card h-40 overflow-y-auto p-2 text-[10px] mono space-y-1"></div>
+        </div>
+
+        <div class="lg:col-span-9 space-y-4">
+            <div class="card h-[400px] overflow-hidden">
+                <iframe id="chart" src="https://charts.deriv.com/deriv-charts/?chart_type=candle&symbol=R_100&interval=1m&theme=dark" class="w-full h-full border-none"></iframe>
+            </div>
+            <div id="stats" class="grid grid-cols-5 gap-2 card p-4"></div>
+        </div>
+    </div>
+
+    <script>
+        const TOKEN = 'bE2Yw2mwhm77eBm';
+        let ws, history = [], isBot = false, currentStake = 0.35;
+
+        const stats = document.getElementById('stats');
+        for(let i=0; i<10; i++) stats.innerHTML += `<div id="d-${i}" class="border border-slate-800 p-3 rounded text-center"><div class="font-bold text-white">${i}</div><div class="pct text-[10px] opacity-50">0%</div></div>`;
+
+        function log(m, c='text-slate-500') {
+            const d = document.createElement('div'); d.className = c; d.innerText = `> ${m}`;
+            const b = document.getElementById('log'); b.prepend(d);
+        }
+
+        function connect() {
+            ws = new WebSocket('wss://ws.binaryws.com/websockets/v3?app_id=1089');
+            ws.onopen = () => { ws.send(JSON.stringify({authorize: TOKEN})); setInterval(()=>ws.send(JSON.stringify({ping:1})), 30000); };
+            ws.onmessage = (e) => {
+                const r = JSON.parse(e.data);
+                if (r.authorize) { ws.send(JSON.stringify({balance:1, subscribe:1})); start(); }
+                if (r.balance) document.getElementById('balance').innerText = `$${r.balance.balance.toFixed(2)}`;
+                if (r.tick) update(r.tick.quote);
+                if (r.proposal_open_contract && r.proposal_open_contract.is_sold) result(r.proposal_open_contract);
+            };
+        }
+
+        function start() {
+            const s = document.getElementById('mkt').value;
+            history = []; ws.send(JSON.stringify({forget_all:'ticks'}));
+            ws.send(JSON.stringify({ticks:s, subscribe:1}));
+        }
+
+        function update(q) {
+            const d = parseInt(q.toString().slice(-1));
+            history.push(d); if(history.length > 50) history.shift();
+            const counts = Array(10).fill(0); history.forEach(v => counts[v]++);
+            counts.forEach((c, i) => {
+                const el = document.getElementById(`d-${i}`);
+                el.querySelector('.pct').innerText = `${(c/history.length*100).toFixed(0)}%`;
+                el.className = `border p-3 rounded text-center ${c===Math.max(...counts)?'hot':(c===Math.min(...counts)?'cold':'border-slate-800')}`;
+            });
+        }
+
+        function trade(t) {
+            const s = isBot ? currentStake : document.getElementById('stake').value;
+            ws.send(JSON.stringify({buy:1, subscribe:1, price:parseFloat(s), parameters:{amount:parseFloat(s), basis:'stake', contract_type:t, currency:'USD', duration:1, duration_unit:'t', symbol:document.getElementById('mkt').value, barrier:0}}));
+        }
+
+        function result(c) {
+            const w = c.status === 'won';
+            log(`${w?'WON':'LOST'} ($${c.profit})`, w?'text-green-400':'text-red-400');
+            if(isBot) { currentStake = w ? 0.35 : currentStake * 2.1; setTimeout(()=>isBot && trade('DIGITDIFF'), 2000); }
+        }
+
+        function toggleBot() { 
+            isBot = !isBot; 
+            document.getElementById('bot-btn').innerText = isBot ? "STOP BOT" : "START BOT";
+            if(isBot) trade('DIGITDIFF');
+        }
+
+        function changeMkt() {
+            document.getElementById('chart').src = `https://charts.deriv.com/deriv-charts/?symbol=${document.getElementById('mkt').value}&theme=dark`;
+            start();
+        }
+
+        connect();
+    </script>
+</body>
+</html>
